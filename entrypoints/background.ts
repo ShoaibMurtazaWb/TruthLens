@@ -2,6 +2,7 @@ import type { BroadcastEvent, RuntimeRequest } from '../lib/messaging';
 import { aggregateVerdict } from '../lib/pipeline/aggregate';
 import { extractAtomicClaims } from '../lib/pipeline/extractClaims';
 import { judgeEvidence } from '../lib/pipeline/judge';
+import { precheckClaimWithAi } from '../lib/pipeline/precheck';
 import { retrieveEvidence } from '../lib/pipeline/retrieve';
 import { testProviderConnection } from '../lib/providers/openai-compatible';
 import {
@@ -98,10 +99,22 @@ export default defineBackground(() => {
             broadcast({
               type: 'VERIFY_PROGRESS',
               claimId: message.claimId,
+              stage: 'analyzing',
+            });
+
+            const precheck = await precheckClaimWithAi(message.claim, settings);
+
+            broadcast({
+              type: 'VERIFY_PROGRESS',
+              claimId: message.claimId,
               stage: 'retrieving',
             });
 
-            const rawEvidence = await retrieveEvidence(message.claim, settings);
+            const rawEvidence = await retrieveEvidence(
+              message.claim,
+              settings,
+              precheck?.searchQueries,
+            );
 
             broadcast({
               type: 'VERIFY_PROGRESS',
@@ -113,6 +126,7 @@ export default defineBackground(() => {
               message.claim,
               rawEvidence,
               settings,
+              precheck,
             );
             const verdict = aggregateVerdict(
               message.claimId,
@@ -120,6 +134,8 @@ export default defineBackground(() => {
               judged.evidence,
               judged.explanation,
               judged.usedLlm,
+              judged.claimType,
+              precheck,
             );
 
             await setCachedVerdict(message.claim, verdict);

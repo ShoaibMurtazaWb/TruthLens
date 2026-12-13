@@ -39,9 +39,11 @@ const EXAMPLE_CLAIMS = [
 
 function SkeletonVerdict({ stage }: { stage: VerifyStage | null }) {
   const stageText =
-    stage === 'judging'
-      ? 'Judging evidence snippets...'
-      : 'Retrieving Wikipedia, Fact Check & GDELT...';
+    stage === 'analyzing'
+      ? 'Analyzing claim with AI...'
+      : stage === 'judging'
+        ? 'Synthesizing verdict & sources...'
+        : 'Retrieving Wikipedia, Fact Check & GDELT...';
 
   return (
     <div
@@ -281,7 +283,20 @@ export function App() {
     };
 
     chrome.runtime.onMessage.addListener(listener);
-    return () => chrome.runtime.onMessage.removeListener(listener);
+    const storageListener = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      area: string,
+    ) => {
+      if (area === 'local' && changes.truthlens_settings) {
+        void refreshSettingsStatus();
+      }
+    };
+    chrome.storage.onChanged.addListener(storageListener);
+
+    return () => {
+      chrome.runtime.onMessage.removeListener(listener);
+      chrome.storage.onChanged.removeListener(storageListener);
+    };
   }, [loadActivePageArticle, refreshHistory, refreshSettingsStatus, runVerifyClaim]);
 
   // Load article automatically when switching to "This page" if not loaded yet
@@ -306,8 +321,11 @@ export function App() {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <div
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-xs font-bold text-white"
-              style={{ backgroundColor: 'var(--tl-accent)' }}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-xs font-bold"
+              style={{
+                backgroundColor: 'var(--tl-primary)',
+                color: 'var(--tl-primary-fg)',
+              }}
             >
               TL
             </div>
@@ -316,10 +334,10 @@ export function App() {
                 TruthLens
               </h1>
               <p
-                className="mt-0.5 text-[10px]"
+                className="mt-0.5 text-[11px]"
                 style={{ color: 'var(--tl-text-muted)' }}
               >
-                {hasLlmKey ? 'Evidence + LLM synthesis' : 'Open evidence mode'}
+                {hasLlmKey ? 'AI + Evidence' : 'Evidence only'}
               </p>
             </div>
           </div>
@@ -327,11 +345,17 @@ export function App() {
           <button
             type="button"
             onClick={() => chrome.runtime.openOptionsPage()}
-            className="rounded-lg p-1.5 transition-colors hover:bg-[var(--tl-surface-muted)] cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors hover:bg-[var(--tl-surface-muted)] cursor-pointer"
+            style={{
+              backgroundColor: 'var(--tl-surface)',
+              borderColor: 'var(--tl-border)',
+              color: hasLlmKey ? 'var(--tl-supported)' : 'var(--tl-text)',
+            }}
             title="Provider & API key settings"
             aria-label="Open settings"
           >
-            <Settings className="h-4 w-4" style={{ color: 'var(--tl-text-muted)' }} />
+            <Settings className="h-3.5 w-3.5" />
+            <span>{hasLlmKey ? 'AI Ready' : 'Connect AI'}</span>
           </button>
         </div>
 
@@ -354,7 +378,7 @@ export function App() {
                 onClick={() => setActiveTab(id)}
                 className="flex items-center justify-center gap-1.5 py-2 transition-colors cursor-pointer"
                 style={{
-                  color: isSelected ? 'var(--tl-accent)' : 'var(--tl-text-muted)',
+                  color: isSelected ? 'var(--tl-text)' : 'var(--tl-text-muted)',
                 }}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -366,7 +390,7 @@ export function App() {
             aria-hidden="true"
             className="pointer-events-none absolute bottom-0 h-0.5 w-1/3 rounded-full transition-transform duration-200 ease-out"
             style={{
-              backgroundColor: 'var(--tl-accent)',
+              backgroundColor: 'var(--tl-primary)',
               transform: `translateX(${tabIndex * 100}%)`,
             }}
           />
@@ -416,8 +440,11 @@ export function App() {
                 <button
                   type="submit"
                   disabled={checking || !claimInput.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-opacity disabled:opacity-45 cursor-pointer"
-                  style={{ backgroundColor: 'var(--tl-accent)' }}
+                  className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-opacity disabled:opacity-45 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--tl-primary)',
+                    color: 'var(--tl-primary-fg)',
+                  }}
                 >
                   {checking ? (
                     <>

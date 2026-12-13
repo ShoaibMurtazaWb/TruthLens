@@ -15,6 +15,7 @@ export default defineConfig({
       'https://factchecktools.googleapis.com/*',
       'https://api.gdeltproject.org/*',
       'https://api.groq.com/*',
+      'https://generativelanguage.googleapis.com/*',
       'https://api.openai.com/*',
       'https://openrouter.ai/*',
       'http://localhost/*',

@@ -32,10 +32,14 @@ export const EvidenceItemSchema = z.object({
 });
 export type EvidenceItem = z.infer<typeof EvidenceItemSchema>;
 
+export const ClaimTypeSchema = z.enum(['encyclopedic', 'current_event']);
+export type ClaimType = z.infer<typeof ClaimTypeSchema>;
+
 export const ClaimVerdictSchema = z.object({
   id: z.string(),
   claim: z.string(),
   verdict: VerdictTypeSchema,
+  claimType: ClaimTypeSchema.optional(),
   confidence: z.number().min(0).max(1),
   explanation: z.string(),
   evidence: z.array(EvidenceItemSchema),
@@ -72,6 +76,7 @@ export interface ExtractedClaim {
 
 export const ProviderPresetSchema = z.enum([
   'groq',
+  'gemini',
   'openai',
   'openrouter',
   'custom',
@@ -98,8 +103,14 @@ export const PROVIDER_PRESETS: Record<
   groq: {
     label: 'Groq (Open models)',
     baseUrl: 'https://api.groq.com/openai/v1',
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: 'openai/gpt-oss-120b',
     placeholderKey: 'gsk_...',
+  },
+  gemini: {
+    label: 'Google Gemini (AI Studio)',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultModel: 'gemini-3.5-flash-lite',
+    placeholderKey: 'AIza...',
   },
   openai: {
     label: 'OpenAI',
@@ -142,7 +153,7 @@ export interface HistoryEntry {
   createdAt: number;
 }
 
-export type VerifyStage = 'retrieving' | 'judging' | 'done' | 'error';
+export type VerifyStage = 'analyzing' | 'retrieving' | 'judging' | 'done' | 'error';
 
 export interface PendingPanelAction {
   tab: 'check' | 'page';

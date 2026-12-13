@@ -21,7 +21,7 @@ export function ConfidenceRing({
   const strokeWidth = 3.5;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
-  const clamped = Math.max(0.05, Math.min(1, confidence));
+  const clamped = Math.max(0, Math.min(1, confidence));
   const offset = circumference * (1 - clamped);
   const pct = Math.round(clamped * 100);
 
@@ -29,8 +29,8 @@ export function ConfidenceRing({
     <div
       className="relative inline-flex items-center justify-center shrink-0"
       style={{ width: size, height: size }}
-      aria-label={`${pct}% confidence`}
-      title={`Evidence confidence: ${pct}%`}
+      aria-label={`Truth score ${pct}%`}
+      title={`Truth score: ${pct}% (0% = False, 50% = Unverified, 100% = True)`}
     >
       <svg width={size} height={size} className="-rotate-90">
         <circle

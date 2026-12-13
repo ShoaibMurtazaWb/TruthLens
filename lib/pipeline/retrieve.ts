@@ -19,21 +19,36 @@ function toSearchQuery(claim: string): string {
   return (words.length >= 2 ? words.slice(0, 8) : claim.split(/\s+/).slice(0, 8)).join(' ');
 }
 
+function extractSubjectQuery(claim: string): string | null {
+  const match = claim.match(
+    /^([A-Z][\p{L}\p{N}\s'-]{1,40}?)\s+(?:is|are|was|were)\s+(?:a|an|the)\s+/u,
+  );
+  return match?.[1]?.trim() || null;
+}
+
 export async function retrieveEvidence(
   claim: string,
   settings: ProviderSettings,
+  aiQueries?: string[],
 ): Promise<RawEvidence[]> {
   const query = toSearchQuery(claim);
+  const subject = extractSubjectQuery(claim);
+  const primaryWikiQuery = aiQueries?.[0]?.trim() || subject || query;
 
-  const [factChecks, wiki, gdelt] = await Promise.allSettled([
-    searchFactChecks(claim, settings.factCheckApiKey, settings.language),
-    searchWikipedia(query, settings.language),
-    searchGdeltNews(query),
-  ]);
+  const [factChecks, wikiPrimary, wikiSecondary, gdelt] =
+    await Promise.allSettled([
+      searchFactChecks(claim, settings.factCheckApiKey, settings.language),
+      searchWikipedia(primaryWikiQuery, settings.language),
+      primaryWikiQuery.toLowerCase() !== query.toLowerCase()
+        ? searchWikipedia(query, settings.language)
+        : Promise.resolve([]),
+      searchGdeltNews(aiQueries?.[1]?.trim() || primaryWikiQuery || query),
+    ]);
 
   const combined: RawEvidence[] = [];
   if (factChecks.status === 'fulfilled') combined.push(...factChecks.value);
-  if (wiki.status === 'fulfilled') combined.push(...wiki.value);
+  if (wikiPrimary.status === 'fulfilled') combined.push(...wikiPrimary.value);
+  if (wikiSecondary.status === 'fulfilled') combined.push(...wikiSecondary.value);
   if (gdelt.status === 'fulfilled') combined.push(...gdelt.value);
 
   // Deduplicate by URL

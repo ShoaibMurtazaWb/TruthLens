@@ -82,8 +82,11 @@ export function App() {
     <div className="mx-auto max-w-2xl px-6 py-8">
       <header className="flex items-center gap-3 pb-6 border-b" style={{ borderColor: 'var(--tl-border)' }}>
         <div
-          className="flex h-10 w-10 items-center justify-center rounded-xl text-sm font-bold text-white"
-          style={{ backgroundColor: 'var(--tl-accent)' }}
+          className="flex h-10 w-10 items-center justify-center rounded-lg text-sm font-bold"
+          style={{
+            backgroundColor: 'var(--tl-primary)',
+            color: 'var(--tl-primary-fg)',
+          }}
         >
           TL
         </div>
@@ -368,8 +371,11 @@ export function App() {
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white transition-opacity disabled:opacity-50 cursor-pointer"
-            style={{ backgroundColor: 'var(--tl-accent)' }}
+            className="inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-xs font-medium transition-opacity disabled:opacity-50 cursor-pointer"
+            style={{
+              backgroundColor: 'var(--tl-primary)',
+              color: 'var(--tl-primary-fg)',
+            }}
           >
             <Save className="h-3.5 w-3.5" />
             {saving ? 'Saving...' : 'Save settings'}
