@@ -9,6 +9,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { sendRuntimeMessage } from '../../lib/messaging';
+import { requestProviderHostPermission } from '../../lib/providers/permissions';
 import { getSettings, saveSettings } from '../../lib/storage';
 import {
   DEFAULT_SETTINGS,
@@ -47,16 +48,29 @@ export function App() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
-    await saveSettings(settings);
-    setSaving(false);
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 2500);
+    setTestResult(null);
+    try {
+      if (settings.apiKey.trim()) {
+        await requestProviderHostPermission(settings.baseUrl);
+      }
+      await saveSettings(settings);
+      setSavedNotice(true);
+      setTimeout(() => setSavedNotice(false), 2500);
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Could not save settings.',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleTest = async () => {
     setTesting(true);
     setTestResult(null);
     try {
+      await requestProviderHostPermission(settings.baseUrl);
       const res = await sendRuntimeMessage({
         type: 'TEST_PROVIDER',
         settings,
@@ -95,8 +109,12 @@ export function App() {
             TruthLens Settings
           </h1>
           <p className="text-xs" style={{ color: 'var(--tl-text-muted)' }}>
-            Keys stay on this device in <code>chrome.storage.local</code>. Never
-            sent anywhere except your chosen provider.
+            Keys stay in local extension storage. Your LLM key is sent to the
+            configured provider; your Fact Check key is sent to Google Fact
+            Check Tools. Claims are sent as searches to evidence sources, and
+            claims plus retrieved snippets go to your LLM provider when AI
+            verification is enabled. Article text is sent only when you opt in
+            to AI claim extraction in the page tab, up to 9,000 characters.
           </p>
         </div>
       </header>

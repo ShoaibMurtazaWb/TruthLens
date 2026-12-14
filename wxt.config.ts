@@ -9,6 +9,13 @@ export default defineConfig({
   manifest: {
     name: 'TruthLens',
     description: 'Verify news claims and page content against public evidence.',
+    browser_specific_settings: {
+      gecko: {
+        data_collection_permissions: {
+          required: ['searchTerms', 'websiteContent'],
+        },
+      },
+    },
     permissions: ['sidePanel', 'storage', 'activeTab', 'tabs'],
     host_permissions: [
       'https://*.wikipedia.org/*',
@@ -19,6 +26,7 @@ export default defineConfig({
       'https://api.openai.com/*',
       'https://openrouter.ai/*',
       'http://localhost/*',
+      'http://127.0.0.1/*',
     ],
     optional_host_permissions: ['https://*/*'],
     action: {

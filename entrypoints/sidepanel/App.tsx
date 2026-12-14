@@ -31,6 +31,12 @@ import { VerdictCard } from './components/VerdictCard';
 
 type TabId = 'check' | 'page' | 'history';
 
+function styleSignalLabel(label: 'human-like' | 'mixed' | 'likely-ai-assisted') {
+  if (label === 'likely-ai-assisted') return 'more AI-style cues';
+  if (label === 'mixed') return 'some AI-style cues';
+  return 'few AI-style cues';
+}
+
 const EXAMPLE_CLAIMS = [
   'Imran Khan died',
   'The Eiffel Tower grows taller in summer',
@@ -86,8 +92,10 @@ export function App() {
   const [loadingArticle, setLoadingArticle] = useState(false);
   const [articleError, setArticleError] = useState<string | null>(null);
   const [extractingClaims, setExtractingClaims] = useState(false);
+  const [useLlmForPageExtraction, setUseLlmForPageExtraction] = useState(false);
   const [pageClaims, setPageClaims] = useState<ExtractedClaim[]>([]);
   const [pageVerdicts, setPageVerdicts] = useState<Record<string, ClaimVerdict>>({});
+  const [pageVerifyErrors, setPageVerifyErrors] = useState<Record<string, string>>({});
   const [verifyingClaimIds, setVerifyingClaimIds] = useState<Record<string, boolean>>({});
 
   // History tab state
@@ -179,10 +187,13 @@ export function App() {
           type: 'EXTRACT_CLAIMS_FROM_TEXT',
           title: res.article.title,
           textContent: res.article.textContent,
+          allowLlm: false,
         });
         setExtractingClaims(false);
         if (extractRes.ok && 'claims' in extractRes) {
           setPageClaims(extractRes.claims);
+        } else if (!extractRes.ok) {
+          setArticleError(extractRes.error);
         }
       }
     } catch {
@@ -205,6 +216,7 @@ export function App() {
         type: 'EXTRACT_CLAIMS_FROM_TEXT',
         title: article.title,
         textContent: article.textContent,
+        allowLlm: useLlmForPageExtraction,
       });
       if (!res.ok) {
         setArticleError(res.error);
@@ -218,11 +230,16 @@ export function App() {
     } finally {
       setExtractingClaims(false);
     }
-  }, [article]);
+  }, [article, useLlmForPageExtraction]);
 
   const verifySinglePageClaim = useCallback(
     async (claim: ExtractedClaim, bypassCache = false) => {
       setVerifyingClaimIds((prev) => ({ ...prev, [claim.id]: true }));
+      setPageVerifyErrors((prev) => {
+        const next = { ...prev };
+        delete next[claim.id];
+        return next;
+      });
       try {
         const res = await sendRuntimeMessage({
           type: 'VERIFY_CLAIM',
@@ -232,10 +249,19 @@ export function App() {
           sourceTitle: article?.title,
           bypassCache,
         });
-        if (res.ok && 'verdict' in res) {
+        if (!res.ok) {
+          throw new Error(res.error);
+        }
+        if ('verdict' in res) {
           setPageVerdicts((prev) => ({ ...prev, [claim.id]: res.verdict }));
           void refreshHistory();
         }
+      } catch (err) {
+        setPageVerifyErrors((prev) => ({
+          ...prev,
+          [claim.id]:
+            err instanceof Error ? err.message : 'Failed to verify this claim.',
+        }));
       } finally {
         setVerifyingClaimIds((prev) => ({ ...prev, [claim.id]: false }));
       }
@@ -246,7 +272,9 @@ export function App() {
   const handleVerifyTopClaims = useCallback(async () => {
     const selected = pageClaims.filter((c) => c.selected);
     const targets = (selected.length > 0 ? selected : pageClaims).slice(0, 5);
-    await Promise.all(targets.map((c) => verifySinglePageClaim(c)));
+    for (const claim of targets) {
+      await verifySinglePageClaim(claim);
+    }
   }, [pageClaims, verifySinglePageClaim]);
 
   // Initial load & pending actions
@@ -594,10 +622,10 @@ export function App() {
                         backgroundColor: 'var(--tl-surface-muted)',
                         color: 'var(--tl-text-muted)',
                       }}
-                      title={article.aiStyleSignal.reason}
+                      title={`${article.aiStyleSignal.reason} This weak heuristic cannot reliably identify AI authorship.`}
                     >
                       <Sparkles className="h-3 w-3" />
-                      Style: {article.aiStyleSignal.label.replace(/-/g, ' ')}
+                      Style cues: {styleSignalLabel(article.aiStyleSignal.label)}
                     </span>
                   )}
                 </div>
@@ -615,6 +643,19 @@ export function App() {
                 )}
 
                 <div className="flex flex-wrap gap-2 pt-1">
+                  <label className="flex basis-full items-start gap-2 text-[11px] leading-relaxed">
+                    <input
+                      type="checkbox"
+                      checked={useLlmForPageExtraction}
+                      disabled={!hasLlmKey}
+                      onChange={(e) => setUseLlmForPageExtraction(e.target.checked)}
+                      className="mt-0.5 accent-[var(--tl-accent)]"
+                    />
+                    <span style={{ color: 'var(--tl-text-muted)' }}>
+                      Use AI to extract claims (sends up to 9,000 characters of
+                      this article to your configured provider).
+                    </span>
+                  </label>
                   <button
                     type="button"
                     onClick={() => void handleScanPageClaims()}
@@ -697,6 +738,18 @@ export function App() {
                           {isBusy ? 'Checking...' : verdict ? 'Re-check' : 'Verify'}
                         </button>
                       </div>
+                      {pageVerifyErrors[claim.id] && (
+                        <p
+                          className="rounded-lg border px-3 py-2 text-[11px]"
+                          role="alert"
+                          style={{
+                            borderColor: 'var(--tl-refuted)',
+                            color: 'var(--tl-refuted)',
+                          }}
+                        >
+                          {pageVerifyErrors[claim.id]}
+                        </p>
+                      )}
                       {isBusy && !verdict && (
                         <SkeletonVerdict stage="retrieving" />
                       )}
