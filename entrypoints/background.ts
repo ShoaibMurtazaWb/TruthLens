@@ -4,6 +4,7 @@ import {
   getVerdictCacheTtlMs,
   makeVerdictCacheKey,
 } from '../lib/pipeline/cache';
+import { analyzeImage } from '../lib/pipeline/analyzeImage';
 import { extractAtomicClaims } from '../lib/pipeline/extractClaims';
 import { judgeEvidence } from '../lib/pipeline/judge';
 import { precheckClaimWithAi } from '../lib/pipeline/precheck';
@@ -153,6 +154,8 @@ export default defineBackground(() => {
               judged.usedLlm,
               judged.claimType,
               retrieval.sourceStatuses,
+              judged.retrievedEvidenceCount,
+              judged.excludedEvidenceCount,
             );
 
             await setCachedVerdict(message.claim, verdict, settings);
@@ -213,23 +216,62 @@ export default defineBackground(() => {
         return true;
       }
 
+      if (message.type === 'ANALYZE_IMAGE') {
+        void (async () => {
+          try {
+            const settings = await getSettings();
+            const imageAnalysis = await analyzeImage(
+              message.imageDataUrl,
+              settings,
+            );
+            sendResponse({ ok: true, imageAnalysis });
+          } catch (err) {
+            sendResponse({
+              ok: false,
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'Image analysis failed.',
+            });
+          }
+        })();
+        return true;
+      }
+
       if (message.type === 'OPEN_SIDE_PANEL_WITH_ACTION') {
         void (async () => {
           try {
             const tabId = sender.tab?.id;
             const windowId = sender.tab?.windowId;
+            if (tabId === undefined && windowId === undefined) {
+              throw new Error('Could not identify the browser tab to open.');
+            }
 
-            await setPendingPanelAction({
+            const pendingActionPromise = setPendingPanelAction({
               tab: message.tab,
               claimText: message.claimText,
               autoScan: message.autoScan,
               createdAt: Date.now(),
             });
-
+            let panelPromise: Promise<void>;
             if (tabId !== undefined) {
-              await chrome.sidePanel.open({ tabId });
+              panelPromise = chrome.sidePanel.open({ tabId });
             } else if (windowId !== undefined) {
-              await chrome.sidePanel.open({ windowId });
+              panelPromise = chrome.sidePanel.open({ windowId });
+            } else {
+              throw new Error('Could not identify the browser tab to open.');
+            }
+            const results = await Promise.allSettled([
+              panelPromise,
+              pendingActionPromise,
+            ]);
+            const failure = results.find(
+              (result): result is PromiseRejectedResult =>
+                result.status === 'rejected',
+            );
+            if (failure) {
+              await setPendingPanelAction(null);
+              throw failure.reason;
             }
 
             // Also broadcast in case the panel is already open

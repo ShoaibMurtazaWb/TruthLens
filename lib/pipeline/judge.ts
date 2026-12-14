@@ -8,6 +8,7 @@ import type {
   ProviderSettings,
 } from '../types';
 import type { AiPrecheckResult } from './precheck';
+import { rankEvidence, type RankedEvidence } from './relevance';
 
 const LlmJudgeSchema = z.object({
   claimType: z.enum(['encyclopedic', 'current_event']).default('current_event'),
@@ -24,6 +25,8 @@ const LlmJudgeSchema = z.object({
 export interface JudgeResult {
   claimType: ClaimType;
   evidence: EvidenceItem[];
+  retrievedEvidenceCount: number;
+  excludedEvidenceCount: number;
   explanation: string;
   usedLlm: boolean;
 }
@@ -102,32 +105,45 @@ function matchWikipediaFallback(
   return { stance: 'nei', confidence: 0.45 };
 }
 
-function fallbackJudge(claim: string, raw: RawEvidence[]): JudgeResult {
+function fallbackJudge(
+  claim: string,
+  raw: RankedEvidence[],
+  retrievedEvidenceCount: number,
+  excludedEvidenceCount: number,
+): JudgeResult {
   const isEncyclopedic = !TIME_SENSITIVE_PATTERN.test(claim);
 
-  const evidence: EvidenceItem[] = raw.map((item) => {
+  const evidence: EvidenceItem[] = raw.map(({ item, relevance }) => {
+    if (relevance === 'context') {
+      return { ...item, relevance, stance: 'nei', confidence: 0.4 };
+    }
     if (item.source === 'factcheck') {
       const { stance, confidence } = classifyFactCheckRating(item.rating);
-      return { ...item, stance, confidence };
+      return { ...item, relevance, stance, confidence };
     }
     if (item.source === 'wikipedia') {
       const { stance, confidence } = matchWikipediaFallback(claim, item);
-      return { ...item, stance, confidence };
+      return { ...item, relevance, stance, confidence };
     }
     return {
       ...item,
+      relevance,
       stance: 'nei',
       confidence: 0.45,
     };
   });
 
+  const counts = { retrievedEvidenceCount, excludedEvidenceCount };
   if (raw.length === 0) {
     return {
       claimType: isEncyclopedic ? 'encyclopedic' : 'current_event',
       evidence,
+      ...counts,
       usedLlm: false,
       explanation:
-        'No evidence was returned from the source requests. This does not establish whether the claim is true or false.',
+        excludedEvidenceCount > 0
+          ? `Retrieved ${retrievedEvidenceCount} result(s), but none matched the claim closely enough to assess.`
+          : 'This claim cannot be determined from the available sources because no evidence was returned.',
     };
   }
 
@@ -138,6 +154,7 @@ function fallbackJudge(claim: string, raw: RawEvidence[]): JudgeResult {
     return {
       claimType: 'encyclopedic',
       evidence,
+      ...counts,
       usedLlm: false,
       explanation: `Wikipedia entry "${wikiSupport.title}" aligns with this statement: ${wikiSupport.snippet.slice(
         0,
@@ -153,6 +170,7 @@ function fallbackJudge(claim: string, raw: RawEvidence[]): JudgeResult {
     return {
       claimType: 'current_event',
       evidence,
+      ...counts,
       usedLlm: false,
       explanation: `Wikipedia entry "${wikiRefute.title}" refers to the subject in the present tense ("is a..."), which contradicts the claim: ${wikiRefute.snippet.slice(
         0,
@@ -161,17 +179,22 @@ function fallbackJudge(claim: string, raw: RawEvidence[]): JudgeResult {
     };
   }
 
-  const fcCount = raw.filter((r) => r.source === 'factcheck').length;
-  const wikiCount = raw.filter((r) => r.source === 'wikipedia').length;
-  const gdeltCount = raw.filter((r) => r.source === 'gdelt').length;
+  const fcCount = raw.filter((r) => r.item.source === 'factcheck').length;
+  const wikiCount = raw.filter((r) => r.item.source === 'wikipedia').length;
+  const gdeltCount = raw.filter((r) => r.item.source === 'gdelt').length;
+  const directCount = evidence.filter(
+    (item) => item.relevance === 'direct',
+  ).length;
+  const contextCount = evidence.length - directCount;
 
   return {
     claimType: isEncyclopedic ? 'encyclopedic' : 'current_event',
     evidence,
+    ...counts,
     usedLlm: false,
     explanation:
-      `Retrieved ${raw.length} public source(s) (${fcCount} fact-check, ${wikiCount} Wikipedia, ${gdeltCount} news). ` +
-      'Add an LLM API key in Options to synthesize claim-level NLI verdicts across all snippets.',
+      `Reviewed ${raw.length} relevant result(s) (${directCount} direct, ${contextCount} context; ${fcCount} fact-check, ${wikiCount} Wikipedia, ${gdeltCount} news). ` +
+      `${excludedEvidenceCount} low-relevance result(s) excluded. Add an LLM API key in Options for evidence synthesis.`,
   };
 }
 
@@ -181,26 +204,38 @@ export async function judgeEvidence(
   settings: ProviderSettings,
   precheck?: AiPrecheckResult | null,
 ): Promise<JudgeResult> {
+  const ranked = rankEvidence(claim, raw);
+  const relevantEvidence = ranked.items;
   const hasLlm = Boolean(settings.apiKey.trim() && settings.baseUrl.trim());
-  if (!hasLlm) {
-    return fallbackJudge(claim, raw);
-  }
-
-  if (raw.length === 0) {
-    const result = fallbackJudge(claim, raw);
+  if (relevantEvidence.length === 0) {
+    const result = fallbackJudge(
+      claim,
+      [],
+      raw.length,
+      ranked.excludedCount,
+    );
     return {
       ...result,
       claimType: precheck?.claimType ?? result.claimType,
       usedLlm: Boolean(precheck),
-      explanation:
-        'No evidence was returned for this claim, so its truth cannot be determined from the available sources.',
     };
   }
 
-  const formattedSources = raw
-    .map((item, idx) => {
+  if (!hasLlm) {
+    return fallbackJudge(
+      claim,
+      relevantEvidence,
+      raw.length,
+      ranked.excludedCount,
+    );
+  }
+
+  const formattedSources = relevantEvidence
+    .map(({ item, relevance }, idx) => {
+      const relevanceNote =
+        relevance === 'direct' ? 'DIRECT MATCH' : 'CONTEXT ONLY';
       const ratingNote = item.rating ? ` | Rating: ${item.rating}` : '';
-      return `[${idx}] (${item.source.toUpperCase()}${ratingNote}) ${item.title} — ${item.snippet}`;
+      return `[${idx}] (${item.source.toUpperCase()} | ${relevanceNote}${ratingNote}) ${item.title} — ${item.snippet}`;
     })
     .join('\n');
 
@@ -208,6 +243,8 @@ export async function judgeEvidence(
     'You are an evidence-grounded fact-checking judge. ' +
     'First classify "claimType": "encyclopedic" for timeless general/scientific/geographical definitions (e.g., "Apple is a fruit", "Water boils at 100°C"), or "current_event" for recent news, rumors, death/health claims, or time-sensitive events. ' +
     'Evaluate each numbered source against the claim as "supports", "refutes", or "nei" (not enough information). ' +
+    'Sources marked CONTEXT ONLY are related background, not direct evidence; always mark them "nei" and never use them to decide the claim. ' +
+    'A DIRECT MATCH label only means the terms overlap; the source itself must still directly support or refute the claim. ' +
     'For "encyclopedic" claims, a single authoritative Wikipedia snippet that confirms the fact should be marked "supports" with high confidence (0.95-1.0), and a Wikipedia snippet that defines the subject as something incompatible (e.g., defining Instagram as a social networking service refutes "Instagram is a fruit") should be marked "refutes" with high confidence (0.95-1.0); mark unrelated news mentions as "nei" without penalizing the claim. ' +
     'For "current_event" claims, strictly require direct corroboration or refutation in the retrieved snippets. ' +
     'Write a concise 2-3 sentence explanation that ONLY cites or quotes the retrieved snippets. ' +
@@ -224,22 +261,35 @@ export async function judgeEvidence(
     );
 
     const byIndex = new Map(parsed.assessments.map((a) => [a.index, a]));
-    const evidence: EvidenceItem[] = raw.map((item, idx) => {
-      const assessment = byIndex.get(idx);
-      return {
-        ...item,
-        stance: assessment?.stance ?? 'nei',
-        confidence: assessment?.confidence ?? 0.4,
-      };
-    });
+    const evidence: EvidenceItem[] = relevantEvidence.map(
+      ({ item, relevance }, idx) => {
+        const assessment = byIndex.get(idx);
+        if (relevance === 'context') {
+          return { ...item, relevance, stance: 'nei', confidence: 0.4 };
+        }
+        return {
+          ...item,
+          relevance,
+          stance: assessment?.stance ?? 'nei',
+          confidence: assessment?.confidence ?? 0.4,
+        };
+      },
+    );
 
     return {
       claimType: parsed.claimType,
       evidence,
+      retrievedEvidenceCount: raw.length,
+      excludedEvidenceCount: ranked.excludedCount,
       explanation: parsed.explanation,
       usedLlm: true,
     };
   } catch {
-    return fallbackJudge(claim, raw);
+    return fallbackJudge(
+      claim,
+      relevantEvidence,
+      raw.length,
+      ranked.excludedCount,
+    );
   }
 }

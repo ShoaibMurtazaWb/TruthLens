@@ -95,15 +95,11 @@ export function App() {
   return (
     <div className="mx-auto max-w-2xl px-6 py-8">
       <header className="flex items-center gap-3 pb-6 border-b" style={{ borderColor: 'var(--tl-border)' }}>
-        <div
-          className="flex h-10 w-10 items-center justify-center rounded-lg text-sm font-bold"
-          style={{
-            backgroundColor: 'var(--tl-primary)',
-            color: 'var(--tl-primary-fg)',
-          }}
-        >
-          TL
-        </div>
+        <img
+          src="/truthlens-wordmark.svg"
+          alt=""
+          className="h-10 w-[60px] shrink-0 object-contain"
+        />
         <div>
           <h1 className="text-lg font-semibold tracking-tight">
             TruthLens Settings

@@ -22,11 +22,14 @@ export function aggregateVerdict(
   usedLlm: boolean,
   claimType: ClaimType = 'current_event',
   sourceStatuses: EvidenceSourceStatus[] = [],
+  retrievedEvidenceCount = evidence.length,
+  excludedEvidenceCount = 0,
 ): ClaimVerdict {
   let supportScore = 0;
   let refuteScore = 0;
 
   for (const item of evidence) {
+    if (item.relevance === 'context') continue;
     const weight = SOURCE_WEIGHT[item.source] * item.confidence;
     if (item.stance === 'supports') supportScore += weight;
     if (item.stance === 'refutes') refuteScore += weight;
@@ -54,6 +57,8 @@ export function aggregateVerdict(
     explanation,
     evidence,
     sourceStatuses,
+    retrievedEvidenceCount,
+    excludedEvidenceCount,
     usedLlm,
     checkedAt: Date.now(),
     cached: false,

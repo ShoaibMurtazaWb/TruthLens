@@ -3,13 +3,17 @@ import {
   CheckSquare,
   FileText,
   History as HistoryIcon,
+  ImagePlus,
   Loader2,
+  Link2,
   RefreshCw,
   Search,
   Settings,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
+import { Button } from '../../components/ui/primitives';
 import {
   type BroadcastEvent,
   sendRuntimeMessage,
@@ -20,6 +24,10 @@ import {
   getHistory,
   getSettings,
 } from '../../lib/storage';
+import {
+  extractArticleFromHtml,
+  parsePublicArticleUrl,
+} from '../../lib/pipeline/article';
 import type {
   ArticleExtract,
   ClaimVerdict,
@@ -30,6 +38,26 @@ import type {
 import { VerdictCard } from './components/VerdictCard';
 
 type TabId = 'check' | 'page' | 'history';
+type CheckMode = 'claim' | 'link' | 'image';
+type ArticleOrigin = 'current-page' | 'link' | 'image';
+
+const MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024;
+const MAX_ARTICLE_SIZE_BYTES = 5 * 1024 * 1024;
+
+function readImageAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected image.'));
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        reject(new Error('Could not read the selected image.'));
+        return;
+      }
+      resolve(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 function styleSignalLabel(label: 'human-like' | 'mixed' | 'likely-ai-assisted') {
   if (label === 'likely-ai-assisted') return 'more AI-style cues';
@@ -76,6 +104,86 @@ function SkeletonVerdict({ stage }: { stage: VerifyStage | null }) {
   );
 }
 
+async function readResponseTextLimited(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('The article response had no readable content.');
+
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(
+        `The article page is larger than the ${maxBytes / 1024 / 1024} MB limit.`,
+      );
+    }
+    chunks.push(value);
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function fetchArticleHtml(url: URL): Promise<{
+  response: Response;
+  html: string;
+}> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 20_000);
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: 'text/html,application/xhtml+xml' },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`The article request failed (${response.status}).`);
+    }
+    const contentType = response.headers.get('content-type')?.toLowerCase();
+    if (
+      !contentType?.includes('text/html') &&
+      !contentType?.includes('application/xhtml+xml')
+    ) {
+      throw new Error('That link did not return an HTML article.');
+    }
+    const declaredLength = Number(response.headers.get('content-length'));
+    if (
+      Number.isFinite(declaredLength) &&
+      declaredLength > MAX_ARTICLE_SIZE_BYTES
+    ) {
+      throw new Error('The article page is larger than the 5 MB limit.');
+    }
+    const html = await readResponseTextLimited(
+      response,
+      MAX_ARTICLE_SIZE_BYTES,
+    );
+    return { response, html };
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error('Reading the article timed out after 20 seconds.');
+    }
+    if (error instanceof TypeError) {
+      throw new Error(
+        `Could not read ${url.hostname}. The site may block extension requests; try opening it and using the This page tab.`,
+      );
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('check');
   const [hasLlmKey, setHasLlmKey] = useState(false);
@@ -86,9 +194,26 @@ export function App() {
   const [verifyStage, setVerifyStage] = useState<VerifyStage | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [verdicts, setVerdicts] = useState<ClaimVerdict[]>([]);
+  const [checkMode, setCheckMode] = useState<CheckMode>('claim');
+  const [sourceError, setSourceError] = useState<string | null>(null);
+  const [linkInput, setLinkInput] = useState('');
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [selectedImage, setSelectedImage] = useState<File | null>(null);
+  const [selectedImagePreview, setSelectedImagePreview] = useState<
+    string | null
+  >(null);
+  const [sendImageToAi, setSendImageToAi] = useState(false);
+  const [imageBusy, setImageBusy] = useState(false);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   // This page tab state
   const [article, setArticle] = useState<ArticleExtract | null>(null);
+  const [articleOrigin, setArticleOrigin] =
+    useState<ArticleOrigin>('current-page');
+  const [analyzedImage, setAnalyzedImage] = useState<File | null>(null);
+  const [analyzedImagePreview, setAnalyzedImagePreview] = useState<
+    string | null
+  >(null);
   const [loadingArticle, setLoadingArticle] = useState(false);
   const [articleError, setArticleError] = useState<string | null>(null);
   const [extractingClaims, setExtractingClaims] = useState(false);
@@ -103,6 +228,40 @@ export function App() {
 
   const activeClaimIdRef = useRef<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!selectedImage) {
+      setSelectedImagePreview(null);
+      return;
+    }
+    const previewUrl = URL.createObjectURL(selectedImage);
+    setSelectedImagePreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [selectedImage]);
+
+  useEffect(() => {
+    if (!analyzedImage) {
+      setAnalyzedImagePreview(null);
+      return;
+    }
+    const previewUrl = URL.createObjectURL(analyzedImage);
+    setAnalyzedImagePreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [analyzedImage]);
+
+  const clearCheckResults = useCallback(() => {
+    activeClaimIdRef.current = null;
+    setChecking(false);
+    setVerifyStage(null);
+    setCheckError(null);
+    setVerdicts([]);
+  }, []);
+
+  const clearCheck = useCallback(() => {
+    clearCheckResults();
+    setClaimInput('');
+    composerRef.current?.focus();
+  }, [clearCheckResults]);
 
   const refreshHistory = useCallback(async () => {
     const items = await getHistory();
@@ -123,6 +282,7 @@ export function App() {
       setChecking(true);
       setVerifyStage('retrieving');
       setCheckError(null);
+      setVerdicts([]);
 
       try {
         const res = await sendRuntimeMessage({
@@ -131,22 +291,25 @@ export function App() {
           claim: trimmed,
           bypassCache,
         });
-        if (!res.ok) {
-          setCheckError(res.error);
-        } else if ('verdict' in res) {
-          setVerdicts((prev) => [
-            res.verdict,
-            ...prev.filter((v) => v.claim.toLowerCase() !== res.verdict.claim.toLowerCase()),
-          ]);
-          void refreshHistory();
+        if (activeClaimIdRef.current === claimId) {
+          if (!res.ok) {
+            setCheckError(res.error);
+          } else if ('verdict' in res) {
+            setVerdicts([res.verdict]);
+            void refreshHistory();
+          }
         }
       } catch (err) {
-        setCheckError(
-          err instanceof Error ? err.message : 'Failed to verify claim.',
-        );
+        if (activeClaimIdRef.current === claimId) {
+          setCheckError(
+            err instanceof Error ? err.message : 'Failed to verify claim.',
+          );
+        }
       } finally {
-        setChecking(false);
-        setVerifyStage(null);
+        if (activeClaimIdRef.current === claimId) {
+          setChecking(false);
+          setVerifyStage(null);
+        }
       }
     },
     [refreshHistory],
@@ -155,6 +318,8 @@ export function App() {
   const loadActivePageArticle = useCallback(async (autoScan = false) => {
     setLoadingArticle(true);
     setArticleError(null);
+    setArticleOrigin('current-page');
+    setAnalyzedImage(null);
     try {
       const [tab] = await chrome.tabs.query({
         active: true,
@@ -178,6 +343,7 @@ export function App() {
       }
 
       setArticle(res.article);
+      setArticleOrigin('current-page');
       setPageClaims([]);
       setPageVerdicts({});
 
@@ -206,6 +372,156 @@ export function App() {
       setExtractingClaims(false);
     }
   }, []);
+
+  const analyzeArticleLink = useCallback(async () => {
+    setLinkBusy(true);
+    setSourceError(null);
+    setLoadingArticle(true);
+    setArticleError(null);
+
+    try {
+      const url = parsePublicArticleUrl(linkInput);
+      const originPattern = `${url.origin}/*`;
+      const permissionRequest = chrome.permissions.request({
+        origins: [originPattern],
+      });
+      if (!(await permissionRequest)) {
+        throw new Error(`Permission to read ${url.hostname} was not granted.`);
+      }
+
+      const { response, html } = await fetchArticleHtml(url);
+
+      const finalUrl = parsePublicArticleUrl(response.url || url.href);
+      const finalOriginPattern = `${finalUrl.origin}/*`;
+      if (
+        !(await chrome.permissions.contains({
+          origins: [finalOriginPattern],
+        }))
+      ) {
+        throw new Error(
+          `The article redirected to ${finalUrl.hostname}. Paste the final article URL to grant access.`,
+        );
+      }
+
+      const extractedArticle = extractArticleFromHtml(html, finalUrl.href);
+      if (!extractedArticle) {
+        throw new Error(
+          'Could not extract a readable article from that page. Try the This page tab after opening the link.',
+        );
+      }
+
+      setArticle(extractedArticle);
+      setArticleOrigin('link');
+      setAnalyzedImage(null);
+      setPageClaims([]);
+      setPageVerdicts({});
+      setPageVerifyErrors({});
+      setExtractingClaims(true);
+      const result = await sendRuntimeMessage({
+        type: 'EXTRACT_CLAIMS_FROM_TEXT',
+        title: extractedArticle.title,
+        textContent: extractedArticle.textContent,
+        allowLlm: false,
+      });
+      if (!result.ok) {
+        setArticleError(result.error);
+      } else if (!('claims' in result)) {
+        setArticleError('The article claims could not be extracted.');
+      } else {
+        setPageClaims(result.claims);
+        if (result.claims.length === 0) {
+          setArticleError(
+            'No checkable claims were extracted. Try enabling AI extraction after reviewing the article.',
+          );
+        }
+      }
+      setActiveTab('page');
+    } catch (error) {
+      setSourceError(
+        error instanceof Error ? error.message : 'Could not analyze this link.',
+      );
+    } finally {
+      setLinkBusy(false);
+      setLoadingArticle(false);
+      setExtractingClaims(false);
+    }
+  }, [linkInput]);
+
+  const analyzeSelectedImage = useCallback(async () => {
+    if (!selectedImage) return;
+    if (!hasLlmKey) {
+      setSourceError('Connect an AI provider before analyzing images.');
+      return;
+    }
+    if (!sendImageToAi) {
+      setSourceError('Confirm image sharing before starting image analysis.');
+      return;
+    }
+
+    setImageBusy(true);
+    setSourceError(null);
+    setArticleError(null);
+    try {
+      const imageDataUrl = await readImageAsDataUrl(selectedImage);
+      const result = await sendRuntimeMessage({
+        type: 'ANALYZE_IMAGE',
+        imageDataUrl,
+      });
+      if (!result.ok) throw new Error(result.error);
+      if (!('imageAnalysis' in result)) {
+        throw new Error('The image analysis response was incomplete.');
+      }
+
+      const { visibleText, visualSummary, claims } = result.imageAnalysis;
+      const excerpt = [
+        visibleText ? `Text read from image:\n${visibleText}` : '',
+        visualSummary ? `Visual summary:\n${visualSummary}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      const textContent = [
+        excerpt,
+        claims.length > 0
+          ? `Checkable claims:\n${claims.map((claim) => `- ${claim}`).join('\n')}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      const wordCount = textContent.split(/\s+/).filter(Boolean).length;
+
+      setArticle({
+        title: 'Image analysis',
+        siteName: 'Uploaded image',
+        url: '',
+        excerpt: excerpt || 'No readable text or visual summary was returned.',
+        textContent,
+        wordCount,
+      });
+      setArticleOrigin('image');
+      setAnalyzedImage(selectedImage);
+      setPageClaims(
+        claims.map((text, index) => ({
+          id: `image-claim-${crypto.randomUUID()}-${index}`,
+          text,
+          selected: index < 5,
+        })),
+      );
+      setPageVerdicts({});
+      setPageVerifyErrors({});
+      setActiveTab('page');
+      if (claims.length === 0) {
+        setArticleError(
+          'No checkable claims were identified. The extracted text and visual summary are shown above.',
+        );
+      }
+    } catch (error) {
+      setSourceError(
+        error instanceof Error ? error.message : 'Could not analyze this image.',
+      );
+    } finally {
+      setImageBusy(false);
+    }
+  }, [hasLlmKey, selectedImage, sendImageToAi]);
 
   const handleScanPageClaims = useCallback(async () => {
     if (!article) return;
@@ -245,8 +561,8 @@ export function App() {
           type: 'VERIFY_CLAIM',
           claimId: claim.id,
           claim: claim.text,
-          sourceUrl: article?.url,
-          sourceTitle: article?.title,
+          sourceUrl: article?.url || undefined,
+          sourceTitle: article?.title || undefined,
           bypassCache,
         });
         if (!res.ok) {
@@ -348,15 +664,11 @@ export function App() {
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div
-              className="flex h-7 w-7 items-center justify-center rounded-md text-xs font-bold"
-              style={{
-                backgroundColor: 'var(--tl-primary)',
-                color: 'var(--tl-primary-fg)',
-              }}
-            >
-              TL
-            </div>
+            <img
+              src="/truthlens-wordmark.svg"
+              alt=""
+              className="h-7 w-[42px] shrink-0 object-contain"
+            />
             <div>
               <h1 className="text-sm font-semibold leading-none tracking-tight">
                 TruthLens
@@ -432,7 +744,13 @@ export function App() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void runVerifyClaim(claimInput);
+                if (checkMode === 'claim') {
+                  void runVerifyClaim(claimInput);
+                } else if (checkMode === 'link') {
+                  void analyzeArticleLink();
+                } else {
+                  void analyzeSelectedImage();
+                }
               }}
               className="rounded-xl border p-3 shadow-xs"
               style={{
@@ -440,88 +758,349 @@ export function App() {
                 borderColor: 'var(--tl-border)',
               }}
             >
-              <label htmlFor="claim-composer" className="sr-only">
-                Paste a claim or rumor
-              </label>
-              <textarea
-                id="claim-composer"
-                ref={composerRef}
-                rows={3}
-                value={claimInput}
-                onChange={(e) => setClaimInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void runVerifyClaim(claimInput);
-                  }
-                }}
-                placeholder="Paste a claim or rumor to verify against public evidence..."
-                className="w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-[var(--tl-text-muted)]"
-              />
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <span
-                  className="text-[11px]"
-                  style={{ color: 'var(--tl-text-muted)' }}
-                >
-                  Press Enter to check
-                </span>
-                <button
-                  type="submit"
-                  disabled={checking || !claimInput.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-opacity disabled:opacity-45 cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--tl-primary)',
-                    color: 'var(--tl-primary-fg)',
-                  }}
-                >
-                  {checking ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Checking...
-                    </>
-                  ) : (
-                    <>
-                      <Search className="h-3.5 w-3.5" />
-                      Verify claim
-                    </>
-                  )}
-                </button>
+              <div className="mb-3 grid grid-cols-3 gap-1" role="tablist" aria-label="Check input type">
+                {([
+                  { id: 'claim', label: 'Claim', Icon: Search },
+                  { id: 'link', label: 'Article link', Icon: Link2 },
+                  { id: 'image', label: 'Image', Icon: ImagePlus },
+                ] as const).map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={checkMode === id}
+                    disabled={linkBusy || imageBusy}
+                    onClick={() => {
+                      setCheckMode(id);
+                      setSourceError(null);
+                      setCheckError(null);
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium"
+                    style={{
+                      backgroundColor:
+                        checkMode === id
+                          ? 'var(--tl-surface-muted)'
+                          : 'transparent',
+                      color:
+                        checkMode === id
+                          ? 'var(--tl-text)'
+                          : 'var(--tl-text-muted)',
+                    }}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
               </div>
-            </form>
 
-            {verdicts.length === 0 && !checking && !checkError && (
-              <div className="space-y-2">
-                <p
-                  className="text-[11px] font-medium"
-                  style={{ color: 'var(--tl-text-muted)' }}
-                >
-                  Try an example:
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {EXAMPLE_CLAIMS.map((example) => (
+              {checkMode === 'claim' && (
+                <>
+                  <label htmlFor="claim-composer" className="sr-only">
+                    Paste a claim or rumor
+                  </label>
+                  <textarea
+                    id="claim-composer"
+                    ref={composerRef}
+                    rows={3}
+                    value={claimInput}
+                    onChange={(e) => {
+                      setClaimInput(e.target.value);
+                      clearCheckResults();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (!checking) void runVerifyClaim(claimInput);
+                      }
+                    }}
+                    placeholder="Paste a claim or rumor to verify against public evidence..."
+                    className="w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-[var(--tl-text-muted)]"
+                  />
+                  <div className="mt-2 flex items-center justify-end gap-2">
+                    {(claimInput.trim() ||
+                      verdicts.length > 0 ||
+                      checkError ||
+                      checking) && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={clearCheck}
+                        aria-label="Clear claim and results"
+                        title="Clear claim and results"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        Clear
+                      </Button>
+                    )}
                     <button
-                      key={example}
-                      type="button"
-                      onClick={() => {
-                        setClaimInput(example);
-                        void runVerifyClaim(example);
-                      }}
-                      className="rounded-full border px-2.5 py-1 text-[11px] transition-colors hover:border-[var(--tl-accent)] cursor-pointer"
+                      type="submit"
+                      disabled={checking || !claimInput.trim()}
+                      className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-opacity disabled:opacity-45 cursor-pointer"
                       style={{
-                        backgroundColor: 'var(--tl-surface)',
-                        borderColor: 'var(--tl-border)',
+                        backgroundColor: 'var(--tl-primary)',
+                        color: 'var(--tl-primary-fg)',
                       }}
                     >
-                      {example}
+                      {checking ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Checking...
+                        </>
+                      ) : (
+                        <>
+                          <Search className="h-3.5 w-3.5" />
+                          Verify claim
+                        </>
+                      )}
                     </button>
-                  ))}
-                </div>
-              </div>
+                  </div>
+                </>
+              )}
+
+              {checkMode === 'link' && (
+                <>
+                  <label
+                    htmlFor="article-link"
+                    className="text-xs font-medium"
+                  >
+                    Paste a public article URL
+                  </label>
+                  <input
+                    id="article-link"
+                    type="text"
+                    inputMode="url"
+                    autoComplete="url"
+                    value={linkInput}
+                    onChange={(e) => setLinkInput(e.target.value)}
+                    disabled={linkBusy}
+                    placeholder="https://example.com/article"
+                    className="mt-1.5 w-full rounded-md border bg-transparent px-2.5 py-2 text-sm outline-none focus:border-[var(--tl-accent)]"
+                    style={{ borderColor: 'var(--tl-border)' }}
+                  />
+                  <p
+                    className="mt-2 text-[10px] leading-relaxed"
+                    style={{ color: 'var(--tl-text-muted)' }}
+                  >
+                    TruthLens will ask permission to read that site, extract
+                    claims locally, then let you verify them against sources.
+                    The article is not sent to an AI provider by default.
+                  </p>
+                  <div className="mt-2 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={linkBusy || !linkInput.trim()}
+                      className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:opacity-45"
+                      style={{
+                        backgroundColor: 'var(--tl-primary)',
+                        color: 'var(--tl-primary-fg)',
+                      }}
+                    >
+                      {linkBusy ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Reading article...
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="h-3.5 w-3.5" />
+                          Analyze link
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {checkMode === 'image' && (
+                <>
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const file = e.currentTarget.files?.[0] ?? null;
+                      e.currentTarget.value = '';
+                      if (!file) return;
+                      if (
+                        !['image/png', 'image/jpeg', 'image/webp'].includes(
+                          file.type,
+                        )
+                      ) {
+                        setSourceError('Choose a PNG, JPEG, or WebP image.');
+                        return;
+                      }
+                      if (file.size === 0) {
+                        setSourceError('The selected image is empty.');
+                        return;
+                      }
+                      if (file.size > MAX_IMAGE_SIZE_BYTES) {
+                        setSourceError('Images must be 5 MB or smaller.');
+                        return;
+                      }
+                      setSelectedImage(file);
+                      setSendImageToAi(false);
+                      setSourceError(null);
+                    }}
+                  />
+                  {selectedImagePreview && selectedImage && (
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={selectedImagePreview}
+                        alt="Selected image preview"
+                        className="h-16 w-16 rounded-md border object-contain"
+                        style={{ borderColor: 'var(--tl-border)' }}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium">
+                          {selectedImage.name}
+                        </p>
+                        <p
+                          className="text-[10px]"
+                          style={{ color: 'var(--tl-text-muted)' }}
+                        >
+                          {(selectedImage.size / 1024 / 1024).toFixed(2)} MB
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setSelectedImage(null);
+                          setSendImageToAi(false);
+                        }}
+                        aria-label="Remove selected image"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-2"
+                    disabled={imageBusy}
+                    onClick={() => imageInputRef.current?.click()}
+                  >
+                    <ImagePlus className="h-3.5 w-3.5" />
+                    Choose image
+                  </Button>
+                  <label className="mt-3 flex items-start gap-2 text-[11px] leading-relaxed">
+                    <input
+                      type="checkbox"
+                      checked={sendImageToAi}
+                      disabled={!hasLlmKey || imageBusy}
+                      onChange={(e) => setSendImageToAi(e.target.checked)}
+                      className="mt-0.5 accent-[var(--tl-accent)]"
+                    />
+                    <span style={{ color: 'var(--tl-text-muted)' }}>
+                      I agree to send this image to my configured AI provider
+                      for text recognition and visual analysis. Use a
+                      vision-capable model. This does not detect image
+                      manipulation or prove authenticity.
+                    </span>
+                  </label>
+                  <p
+                    className="mt-1 text-[10px] leading-relaxed"
+                    style={{ color: 'var(--tl-text-muted)' }}
+                  >
+                    The original image is not saved by TruthLens. Verified
+                    claim text and verdicts are saved to local history.
+                  </p>
+                  {!hasLlmKey && (
+                    <p
+                      className="mt-2 text-[10px]"
+                      style={{ color: 'var(--tl-text-muted)' }}
+                    >
+                      Connect an AI provider in Settings to analyze images.
+                    </p>
+                  )}
+                  <div className="mt-2 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={
+                        imageBusy ||
+                        !selectedImage ||
+                        !sendImageToAi ||
+                        !hasLlmKey
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:opacity-45"
+                      style={{
+                        backgroundColor: 'var(--tl-primary)',
+                        color: 'var(--tl-primary-fg)',
+                      }}
+                    >
+                      {imageBusy ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Analyzing image...
+                        </>
+                      ) : (
+                        <>
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          Analyze image
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </>
+              )}
+            </form>
+
+            {sourceError && (
+              <p
+                role="alert"
+                className="rounded-lg border p-2.5 text-xs"
+                style={{
+                  borderColor: 'var(--tl-refuted)',
+                  color: 'var(--tl-refuted)',
+                }}
+              >
+                {sourceError}
+              </p>
             )}
 
-            {checking && <SkeletonVerdict stage={verifyStage} />}
+            {checkMode === 'claim' &&
+              verdicts.length === 0 &&
+              !checking &&
+              !checkError && (
+                <div className="space-y-2">
+                  <p
+                    className="text-[11px] font-medium"
+                    style={{ color: 'var(--tl-text-muted)' }}
+                  >
+                    Try an example:
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {EXAMPLE_CLAIMS.map((example) => (
+                      <button
+                        key={example}
+                        type="button"
+                        onClick={() => {
+                          setClaimInput(example);
+                          void runVerifyClaim(example);
+                        }}
+                        className="rounded-full border px-2.5 py-1 text-[11px] transition-colors hover:border-[var(--tl-accent)] cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--tl-surface)',
+                          borderColor: 'var(--tl-border)',
+                        }}
+                      >
+                        {example}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-            {checkError && (
+            {checkMode === 'claim' && checking && (
+              <SkeletonVerdict stage={verifyStage} />
+            )}
+
+            {checkMode === 'claim' && checkError && (
               <div
                 className="rounded-xl border p-3 text-xs"
                 style={{
@@ -543,15 +1122,30 @@ export function App() {
               </div>
             )}
 
-            <div className="space-y-3">
-              {verdicts.map((v) => (
-                <VerdictCard
-                  key={v.id}
-                  verdict={v}
-                  onRetry={() => void runVerifyClaim(v.claim, true)}
-                />
-              ))}
-            </div>
+            {checkMode === 'claim' && (
+              <section
+                aria-label="Verification result"
+                aria-live="polite"
+                aria-busy={checking}
+                className="space-y-3"
+              >
+                {verdicts.length > 0 && (
+                  <h2
+                    className="text-[11px] font-medium uppercase tracking-wider"
+                    style={{ color: 'var(--tl-text-muted)' }}
+                  >
+                    Result for this claim
+                  </h2>
+                )}
+                {verdicts.map((v) => (
+                  <VerdictCard
+                    key={v.id}
+                    verdict={v}
+                    onRetry={() => void runVerifyClaim(v.claim, true)}
+                  />
+                ))}
+              </section>
+            )}
           </div>
         )}
 
@@ -562,20 +1156,26 @@ export function App() {
                 className="text-xs font-medium"
                 style={{ color: 'var(--tl-text-muted)' }}
               >
-                Active tab extraction
+                {articleOrigin === 'link'
+                  ? 'Linked article analysis'
+                  : articleOrigin === 'image'
+                    ? 'Image analysis'
+                    : 'Active tab extraction'}
               </span>
-              <button
-                type="button"
-                onClick={() => void loadActivePageArticle(false)}
-                disabled={loadingArticle}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors hover:bg-[var(--tl-surface-muted)] cursor-pointer"
-                style={{ color: 'var(--tl-accent)' }}
-              >
-                <RefreshCw
-                  className={`h-3 w-3 ${loadingArticle ? 'animate-spin' : ''}`}
-                />
-                Refresh page
-              </button>
+              {articleOrigin === 'current-page' && (
+                <button
+                  type="button"
+                  onClick={() => void loadActivePageArticle(false)}
+                  disabled={loadingArticle}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors hover:bg-[var(--tl-surface-muted)] cursor-pointer"
+                  style={{ color: 'var(--tl-accent)' }}
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${loadingArticle ? 'animate-spin' : ''}`}
+                  />
+                  Refresh page
+                </button>
+              )}
             </div>
 
             {loadingArticle && <SkeletonVerdict stage="retrieving" />}
@@ -612,9 +1212,11 @@ export function App() {
                       {article.siteName}
                     </span>
                   )}
-                  <span style={{ color: 'var(--tl-text-muted)' }}>
-                    {article.wordCount} words
-                  </span>
+                  {articleOrigin !== 'image' && (
+                    <span style={{ color: 'var(--tl-text-muted)' }}>
+                      {article.wordCount} words
+                    </span>
+                  )}
                   {article.aiStyleSignal && (
                     <span
                       className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium"
@@ -633,6 +1235,14 @@ export function App() {
                 <h2 className="text-sm font-semibold leading-snug">
                   {article.title}
                 </h2>
+                {articleOrigin === 'image' && analyzedImagePreview && (
+                  <img
+                    src={analyzedImagePreview}
+                    alt="Analyzed upload"
+                    className="max-h-48 w-full rounded-md border object-contain"
+                    style={{ borderColor: 'var(--tl-border)' }}
+                  />
+                )}
                 {article.byline && (
                   <p
                     className="text-[11px]"
@@ -641,40 +1251,57 @@ export function App() {
                     By {article.byline}
                   </p>
                 )}
+                {article.excerpt && (
+                  <p
+                    className="line-clamp-5 whitespace-pre-wrap text-[11px] leading-relaxed"
+                    style={{ color: 'var(--tl-text-muted)' }}
+                  >
+                    {article.excerpt}
+                  </p>
+                )}
 
                 <div className="flex flex-wrap gap-2 pt-1">
-                  <label className="flex basis-full items-start gap-2 text-[11px] leading-relaxed">
-                    <input
-                      type="checkbox"
-                      checked={useLlmForPageExtraction}
-                      disabled={!hasLlmKey}
-                      onChange={(e) => setUseLlmForPageExtraction(e.target.checked)}
-                      className="mt-0.5 accent-[var(--tl-accent)]"
-                    />
-                    <span style={{ color: 'var(--tl-text-muted)' }}>
-                      Use AI to extract claims (sends up to 9,000 characters of
-                      this article to your configured provider).
-                    </span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void handleScanPageClaims()}
-                    disabled={extractingClaims}
-                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-opacity disabled:opacity-50 cursor-pointer"
-                    style={{ backgroundColor: 'var(--tl-accent)' }}
-                  >
-                    {extractingClaims ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        Extracting claims...
-                      </>
-                    ) : (
-                      <>
-                        <CheckSquare className="h-3.5 w-3.5" />
-                        Scan page
-                      </>
-                    )}
-                  </button>
+                  {articleOrigin !== 'image' && (
+                    <>
+                      <label className="flex basis-full items-start gap-2 text-[11px] leading-relaxed">
+                        <input
+                          type="checkbox"
+                          checked={useLlmForPageExtraction}
+                          disabled={!hasLlmKey}
+                          onChange={(e) =>
+                            setUseLlmForPageExtraction(e.target.checked)
+                          }
+                          className="mt-0.5 accent-[var(--tl-accent)]"
+                        />
+                        <span style={{ color: 'var(--tl-text-muted)' }}>
+                          Use AI to extract claims (sends up to 9,000
+                          characters of this article to your configured
+                          provider).
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => void handleScanPageClaims()}
+                        disabled={extractingClaims}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-opacity disabled:opacity-50 cursor-pointer"
+                        style={{ backgroundColor: 'var(--tl-accent)' }}
+                      >
+                        {extractingClaims ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Extracting claims...
+                          </>
+                        ) : (
+                          <>
+                            <CheckSquare className="h-3.5 w-3.5" />
+                            {articleOrigin === 'link'
+                              ? 'Extract claims'
+                              : 'Scan page'}
+                          </>
+                        )}
+                      </button>
+                    </>
+                  )}
 
                   {pageClaims.length > 0 && (
                     <button
@@ -692,6 +1319,21 @@ export function App() {
                 </div>
               </div>
             )}
+
+            {article &&
+              pageClaims.length === 0 &&
+              !extractingClaims &&
+              !articleError && (
+                <p
+                  className="rounded-lg border border-dashed p-3 text-xs"
+                  style={{
+                    borderColor: 'var(--tl-border)',
+                    color: 'var(--tl-text-muted)',
+                  }}
+                >
+                  No checkable claims have been extracted yet.
+                </p>
+              )}
 
             {pageClaims.length > 0 && (
               <div className="space-y-2.5">

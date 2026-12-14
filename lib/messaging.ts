@@ -2,6 +2,7 @@ import type {
   ArticleExtract,
   ClaimVerdict,
   ExtractedClaim,
+  ImageAnalysis,
   ProviderSettings,
   VerifyStage,
 } from './types';
@@ -22,6 +23,10 @@ export type RuntimeRequest =
       allowLlm?: boolean;
     }
   | {
+      type: 'ANALYZE_IMAGE';
+      imageDataUrl: string;
+    }
+  | {
       type: 'OPEN_SIDE_PANEL_WITH_ACTION';
       tab: 'check' | 'page';
       claimText?: string;
@@ -38,6 +43,7 @@ export type RuntimeRequest =
 export type RuntimeResponse =
   | { ok: true; verdict: ClaimVerdict }
   | { ok: true; claims: ExtractedClaim[]; usedLlm: boolean }
+  | { ok: true; imageAnalysis: ImageAnalysis }
   | { ok: true; article: ArticleExtract | null }
   | { ok: true; message: string }
   | { ok: false; error: string };

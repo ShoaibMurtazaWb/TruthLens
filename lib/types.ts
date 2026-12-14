@@ -18,6 +18,9 @@ export type EvidenceSourceType = z.infer<typeof EvidenceSourceTypeSchema>;
 export const EvidenceStanceSchema = z.enum(['supports', 'refutes', 'nei']);
 export type EvidenceStance = z.infer<typeof EvidenceStanceSchema>;
 
+export const EvidenceRelevanceSchema = z.enum(['direct', 'context']);
+export type EvidenceRelevance = z.infer<typeof EvidenceRelevanceSchema>;
+
 export const EvidenceSourceStatusSchema = z.object({
   source: EvidenceSourceTypeSchema,
   status: z.enum(['available', 'partial', 'unavailable', 'not_configured']),
@@ -34,6 +37,7 @@ export const EvidenceItemSchema = z.object({
   publishedAt: z.string().optional(),
   snippet: z.string(),
   stance: EvidenceStanceSchema,
+  relevance: EvidenceRelevanceSchema.optional(),
   confidence: z.number().min(0).max(1),
   rating: z.string().optional(),
 });
@@ -51,6 +55,8 @@ export const ClaimVerdictSchema = z.object({
   explanation: z.string(),
   evidence: z.array(EvidenceItemSchema),
   sourceStatuses: z.array(EvidenceSourceStatusSchema).optional(),
+  retrievedEvidenceCount: z.number().int().nonnegative().optional(),
+  excludedEvidenceCount: z.number().int().nonnegative().optional(),
   usedLlm: z.boolean(),
   checkedAt: z.number(),
   cached: z.boolean().optional(),
@@ -80,6 +86,12 @@ export interface ExtractedClaim {
   id: string;
   text: string;
   selected: boolean;
+}
+
+export interface ImageAnalysis {
+  visibleText: string;
+  visualSummary: string;
+  claims: string[];
 }
 
 export const ProviderPresetSchema = z.enum([

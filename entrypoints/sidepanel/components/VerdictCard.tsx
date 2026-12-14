@@ -82,20 +82,39 @@ const SOURCE_STATUS_LABEL: Record<EvidenceSourceStatus['status'], string> = {
 };
 
 function EvidenceCounts({ verdict }: { verdict: ClaimVerdict }) {
-  const supporting = verdict.evidence.filter((item) => item.stance === 'supports').length;
-  const refuting = verdict.evidence.filter((item) => item.stance === 'refutes').length;
+  const relevantEvidence = verdict.evidence.filter(
+    (item) => item.relevance !== 'context',
+  );
+  const contextCount = verdict.evidence.length - relevantEvidence.length;
+  const supporting = relevantEvidence.filter(
+    (item) => item.stance === 'supports',
+  ).length;
+  const refuting = relevantEvidence.filter(
+    (item) => item.stance === 'refutes',
+  ).length;
+  const retrievedCount =
+    verdict.retrievedEvidenceCount ?? verdict.evidence.length;
+  const excludedCount =
+    verdict.excludedEvidenceCount ??
+    Math.max(0, retrievedCount - verdict.evidence.length);
 
   return (
-    <p className="mt-1 text-[10px]" style={{ color: 'var(--tl-text-muted)' }}>
-      {supporting + refuting === 0
-        ? 'No direct supporting or refuting evidence'
-        : `${supporting} supporting · ${refuting} refuting evidence item${supporting + refuting === 1 ? '' : 's'}`}
-    </p>
+    <div className="mt-1 text-[10px]" style={{ color: 'var(--tl-text-muted)' }}>
+      <p>
+        {supporting} direct support · {refuting} direct refutation ·{' '}
+        {contextCount} context
+      </p>
+      <p>
+        {retrievedCount} search results · {relevantEvidence.length} relevant ·{' '}
+        {excludedCount} low-relevance hidden
+      </p>
+    </div>
   );
 }
 
 function SourceCard({ item, index }: { item: EvidenceItem; index: number }) {
-  const stanceMeta = STANCE_LABEL[item.stance];
+  const stanceMeta =
+    item.relevance === 'context' ? STANCE_LABEL.nei : STANCE_LABEL[item.stance];
   return (
     <a
       href={item.url}
@@ -146,6 +165,17 @@ function SourceCard({ item, index }: { item: EvidenceItem; index: number }) {
 export function VerdictCard({ verdict, onRetry }: VerdictCardProps) {
   const meta = VERDICT_META[verdict.verdict];
   const Icon = meta.Icon;
+  const relevantEvidence = verdict.evidence.filter(
+    (item) => item.relevance !== 'context',
+  );
+  const contextEvidence = verdict.evidence.filter(
+    (item) => item.relevance === 'context',
+  );
+  const retrievedCount =
+    verdict.retrievedEvidenceCount ?? verdict.evidence.length;
+  const excludedCount =
+    verdict.excludedEvidenceCount ??
+    Math.max(0, retrievedCount - verdict.evidence.length);
 
   return (
     <Card className="tl-card-enter overflow-hidden">
@@ -245,7 +275,8 @@ export function VerdictCard({ verdict, onRetry }: VerdictCardProps) {
               className="text-[11px] font-medium uppercase tracking-wider"
               style={{ color: 'var(--tl-text-muted)' }}
             >
-              Sources ({verdict.evidence.length})
+              Evidence results ({relevantEvidence.length} relevant /{' '}
+              {retrievedCount} returned)
             </span>
             {onRetry && (
               <Button
@@ -261,7 +292,7 @@ export function VerdictCard({ verdict, onRetry }: VerdictCardProps) {
             )}
           </div>
 
-          {verdict.evidence.length === 0 ? (
+          {relevantEvidence.length === 0 ? (
             <p
               className="rounded-lg border border-dashed p-3 text-xs"
               style={{
@@ -269,19 +300,42 @@ export function VerdictCard({ verdict, onRetry }: VerdictCardProps) {
                 color: 'var(--tl-text-muted)',
               }}
             >
-              {verdict.sourceStatuses?.some(
-                (source) =>
-                  source.status === 'unavailable' || source.status === 'partial',
-              )
-                ? 'Some evidence sources could not be searched. Results may be incomplete.'
-                : 'No matching records were found in the sources that were searched.'}
+              {contextEvidence.length > 0
+                ? 'No sources directly address this claim. Related context is available below.'
+                : excludedCount > 0
+                  ? `No results matched closely enough. ${excludedCount} low-relevance result(s) were hidden.`
+                  : verdict.sourceStatuses?.some(
+                      (source) =>
+                        source.status === 'unavailable' ||
+                        source.status === 'partial',
+                    )
+                    ? 'Some evidence sources could not be searched. Results may be incomplete.'
+                    : 'No matching records were found in the sources that were searched.'}
             </p>
           ) : (
             <div className="flex flex-col gap-2">
-              {verdict.evidence.map((item, idx) => (
+              {relevantEvidence.map((item, idx) => (
                 <SourceCard key={item.id} item={item} index={idx} />
               ))}
             </div>
+          )}
+          {contextEvidence.length > 0 && (
+            <details
+              className="mt-2 rounded-lg border p-2.5"
+              style={{ borderColor: 'var(--tl-border)' }}
+            >
+              <summary
+                className="cursor-pointer text-xs font-medium"
+                style={{ color: 'var(--tl-text-muted)' }}
+              >
+                Related context ({contextEvidence.length})
+              </summary>
+              <div className="mt-2 flex flex-col gap-2">
+                {contextEvidence.map((item, idx) => (
+                  <SourceCard key={item.id} item={item} index={idx} />
+                ))}
+              </div>
+            </details>
           )}
         </div>
       </div>

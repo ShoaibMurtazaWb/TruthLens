@@ -1,9 +1,10 @@
 # TruthLens
 
-TruthLens is a browser extension for extracting checkable claims from articles
-and comparing them with public evidence. It uses Wikipedia, Google Fact Check
-Tools, and GDELT, with an optional OpenAI-compatible provider for claim
-extraction and evidence synthesis.
+TruthLens is a browser extension for verifying user-entered claims and
+extracting checkable claims from webpages, linked articles, and images. It
+compares claims with public evidence from Wikipedia, Google Fact Check Tools,
+and GDELT, with an optional OpenAI-compatible provider for claim extraction
+and evidence synthesis.
 
 ## Development
 
@@ -41,6 +42,16 @@ Article text is not sent for extraction unless **Use AI to extract claims** is
 explicitly selected in the page tab; that request includes at most 9,000
 characters of article text. Provider and evidence-source privacy and retention
 policies apply to data sent to those services.
+
+Analyzing a pasted article link requests access to that HTTPS site, reads up to
+5 MB of HTML, and extracts article text locally. The extracted text is not sent
+to an AI provider unless **Use AI to extract claims** is selected. Image
+analysis requires an explicit per-image confirmation and sends the selected
+PNG, JPEG, or WebP (up to 5 MB) to the configured vision-capable provider for
+text recognition and visual analysis. TruthLens does not persist the uploaded
+image; extracted claim text and verdicts are saved to local history when
+verified. This feature does not determine whether an image is authentic or
+manipulated.
 
 Verdicts are evidence assessments, not calibrated probabilities. Without
 supporting or refuting source evidence, the result remains unverified; AI

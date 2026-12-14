@@ -78,6 +78,23 @@ describe('aggregateVerdict', () => {
     expect(verdict.verdict).toBe('supported');
   });
 
+  it('does not count context-only items toward a verdict', () => {
+    const verdict = aggregateVerdict(
+      'claim-id',
+      'A checkable claim',
+      [
+        {
+          ...evidence('wikipedia', 'supports', 1),
+          relevance: 'context',
+        },
+      ],
+      'Only related context was found.',
+      true,
+    );
+
+    expect(verdict.verdict).toBe('unverified');
+  });
+
   it('preserves source availability on the verdict', () => {
     const statuses = [
       { source: 'wikipedia' as const, status: 'unavailable' as const, message: 'HTTP 503' },

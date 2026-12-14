@@ -1,4 +1,5 @@
 import { isProbablyReaderable, Readability } from '@mozilla/readability';
+import { sendRuntimeMessage } from '../lib/messaging';
 import { estimateAiStyleSignal } from '../lib/pipeline/aiStyle';
 import { getSettings } from '../lib/storage';
 import type { ArticleExtract } from '../lib/types';
@@ -157,13 +158,35 @@ export default defineContentScript({
     function openPanelWithAction(
       tab: 'check' | 'page',
       options?: { claimText?: string; autoScan?: boolean },
-    ) {
-      void chrome.runtime.sendMessage({
+    ): Promise<void> {
+      return sendRuntimeMessage({
         type: 'OPEN_SIDE_PANEL_WITH_ACTION',
         tab,
         claimText: options?.claimText,
         autoScan: options?.autoScan,
+      }).then((response) => {
+        if (!response.ok) throw new Error(response.error);
       });
+    }
+
+    function requestPanelAction(
+      button: HTMLButtonElement,
+      tab: 'check' | 'page',
+      options?: { claimText?: string; autoScan?: boolean },
+      onSuccess?: () => void,
+    ) {
+      button.disabled = true;
+      button.textContent = 'Opening...';
+      void openPanelWithAction(tab, options)
+        .then(() => onSuccess?.())
+        .catch((error: unknown) => {
+          button.disabled = false;
+          button.textContent = 'Retry';
+          button.title =
+            error instanceof Error
+              ? error.message
+              : 'TruthLens could not open the side panel.';
+        });
     }
 
     function hideSelectionChip() {
@@ -194,8 +217,12 @@ export default defineContentScript({
       chip.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        openPanelWithAction('check', { claimText: text });
-        hideSelectionChip();
+        requestPanelAction(
+          chip,
+          'check',
+          { claimText: text },
+          hideSelectionChip,
+        );
       });
 
       root.appendChild(chip);
@@ -216,7 +243,7 @@ export default defineContentScript({
       scanBtn.className = 'tl-btn tl-btn-primary';
       scanBtn.textContent = 'Scan page';
       scanBtn.addEventListener('click', () => {
-        openPanelWithAction('page', { autoScan: true });
+        requestPanelAction(scanBtn, 'page', { autoScan: true });
       });
 
       const panelBtn = document.createElement('button');
@@ -224,7 +251,7 @@ export default defineContentScript({
       panelBtn.className = 'tl-btn';
       panelBtn.textContent = 'Open panel';
       panelBtn.addEventListener('click', () => {
-        openPanelWithAction('check');
+        requestPanelAction(panelBtn, 'check');
       });
 
       const closeBtn = document.createElement('button');

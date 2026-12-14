@@ -38,6 +38,38 @@ export async function chatJson<T>(
   userPrompt: string,
   schema: z.ZodType<T>,
 ): Promise<T> {
+  return requestChatJson(settings, systemPrompt, userPrompt, schema);
+}
+
+export async function chatJsonWithImage<T>(
+  settings: ProviderSettings,
+  systemPrompt: string,
+  userPrompt: string,
+  imageDataUrl: string,
+  schema: z.ZodType<T>,
+): Promise<T> {
+  return requestChatJson(
+    settings,
+    systemPrompt,
+    [
+      { type: 'text', text: userPrompt },
+      { type: 'image_url', image_url: { url: imageDataUrl } },
+    ],
+    schema,
+  );
+}
+
+async function requestChatJson<T>(
+  settings: ProviderSettings,
+  systemPrompt: string,
+  userContent:
+    | string
+    | Array<
+        | { type: 'text'; text: string }
+        | { type: 'image_url'; image_url: { url: string } }
+      >,
+  schema: z.ZodType<T>,
+): Promise<T> {
   const baseUrl = normalizeBaseUrl(settings.baseUrl);
   const apiKey = settings.apiKey.trim();
   if (!baseUrl || !apiKey) {
@@ -56,7 +88,7 @@ export async function chatJson<T>(
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
+        { role: 'user', content: userContent },
       ],
     }),
   }, 30_000);
