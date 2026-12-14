@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fetchWithTimeout } from '../fetchWithTimeout';
 import type { ProviderSettings } from '../types';
 
 const ChatCompletionResponseSchema = z.object({
@@ -43,7 +44,7 @@ export async function chatJson<T>(
     throw new Error('LLM provider Base URL and API Key are required.');
   }
 
-  const res = await fetch(`${baseUrl}/chat/completions`, {
+  const res = await fetchWithTimeout(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -58,7 +59,7 @@ export async function chatJson<T>(
         { role: 'user', content: userPrompt },
       ],
     }),
-  });
+  }, 30_000);
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');

@@ -1,5 +1,9 @@
 import type { BroadcastEvent, RuntimeRequest } from '../lib/messaging';
 import { aggregateVerdict } from '../lib/pipeline/aggregate';
+import {
+  getVerdictCacheTtlMs,
+  makeVerdictCacheKey,
+} from '../lib/pipeline/cache';
 import { extractAtomicClaims } from '../lib/pipeline/extractClaims';
 import { judgeEvidence } from '../lib/pipeline/judge';
 import { precheckClaimWithAi } from '../lib/pipeline/precheck';
@@ -12,27 +16,35 @@ import {
 } from '../lib/storage';
 import type { ClaimVerdict } from '../lib/types';
 
-const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const MAX_MEMORY_CACHE_ITEMS = 100;
 const memoryCache = new Map<string, { verdict: ClaimVerdict; expiresAt: number }>();
 
-function hashClaim(claim: string): string {
-  const normalized = claim.trim().toLowerCase().replace(/\s+/g, ' ');
-  let hash = 2166136261;
-  for (let i = 0; i < normalized.length; i++) {
-    hash ^= normalized.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
+function remember(
+  key: string,
+  entry: { verdict: ClaimVerdict; expiresAt: number },
+) {
+  memoryCache.delete(key);
+  memoryCache.set(key, entry);
+  while (memoryCache.size > MAX_MEMORY_CACHE_ITEMS) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    memoryCache.delete(oldestKey);
   }
-  return `tl_cache_${(hash >>> 0).toString(16)}`;
 }
 
-async function getCachedVerdict(claim: string): Promise<ClaimVerdict | null> {
-  const key = hashClaim(claim);
+async function getCachedVerdict(
+  claim: string,
+  settings: Awaited<ReturnType<typeof getSettings>>,
+): Promise<ClaimVerdict | null> {
+  const key = await makeVerdictCacheKey(claim, settings);
   const now = Date.now();
 
   const mem = memoryCache.get(key);
   if (mem && mem.expiresAt > now) {
+    remember(key, mem);
     return { ...mem.verdict, cached: true };
   }
+  if (mem) memoryCache.delete(key);
 
   try {
     const stored = await chrome.storage.session.get(key);
@@ -40,11 +52,12 @@ async function getCachedVerdict(claim: string): Promise<ClaimVerdict | null> {
       | { verdict: ClaimVerdict; expiresAt: number }
       | undefined;
     if (entry && entry.expiresAt > now) {
-      memoryCache.set(key, entry);
+      remember(key, entry);
       return { ...entry.verdict, cached: true };
     }
+    if (entry) await chrome.storage.session.remove(key);
   } catch {
-    // Ignore session storage errors
+    // The in-memory cache remains usable if session storage is unavailable.
   }
 
   return null;
@@ -53,14 +66,18 @@ async function getCachedVerdict(claim: string): Promise<ClaimVerdict | null> {
 async function setCachedVerdict(
   claim: string,
   verdict: ClaimVerdict,
+  settings: Awaited<ReturnType<typeof getSettings>>,
 ): Promise<void> {
-  const key = hashClaim(claim);
-  const entry = { verdict, expiresAt: Date.now() + CACHE_TTL_MS };
-  memoryCache.set(key, entry);
+  const key = await makeVerdictCacheKey(claim, settings);
+  const entry = {
+    verdict,
+    expiresAt: Date.now() + getVerdictCacheTtlMs(claim),
+  };
+  remember(key, entry);
   try {
     await chrome.storage.session.set({ [key]: entry });
   } catch {
-    // Ignore session storage quota errors
+    // The in-memory cache remains usable if session storage is unavailable.
   }
 }
 
@@ -84,8 +101,9 @@ export default defineBackground(() => {
       if (message.type === 'VERIFY_CLAIM') {
         void (async () => {
           try {
+            const settings = await getSettings();
             if (!message.bypassCache) {
-              const cached = await getCachedVerdict(message.claim);
+              const cached = await getCachedVerdict(message.claim, settings);
               if (cached) {
                 sendResponse({
                   ok: true,
@@ -95,7 +113,6 @@ export default defineBackground(() => {
               }
             }
 
-            const settings = await getSettings();
             broadcast({
               type: 'VERIFY_PROGRESS',
               claimId: message.claimId,
@@ -110,7 +127,7 @@ export default defineBackground(() => {
               stage: 'retrieving',
             });
 
-            const rawEvidence = await retrieveEvidence(
+            const retrieval = await retrieveEvidence(
               message.claim,
               settings,
               precheck?.searchQueries,
@@ -124,7 +141,7 @@ export default defineBackground(() => {
 
             const judged = await judgeEvidence(
               message.claim,
-              rawEvidence,
+              retrieval.evidence,
               settings,
               precheck,
             );
@@ -135,10 +152,10 @@ export default defineBackground(() => {
               judged.explanation,
               judged.usedLlm,
               judged.claimType,
-              precheck,
+              retrieval.sourceStatuses,
             );
 
-            await setCachedVerdict(message.claim, verdict);
+            await setCachedVerdict(message.claim, verdict, settings);
             await addHistoryEntry({
               id: verdict.id,
               query: message.claim,
@@ -176,6 +193,7 @@ export default defineBackground(() => {
               message.title,
               message.textContent,
               settings,
+              message.allowLlm,
             );
             sendResponse({
               ok: true,

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fetchWithTimeout } from '../fetchWithTimeout';
 import type { RawEvidence } from './wikipedia';
 
 const FactCheckResponseSchema = z.object({
@@ -42,11 +43,15 @@ export async function searchFactChecks(
     key,
   )}`;
 
-  const res = await fetch(url);
-  if (!res.ok) return [];
+  const res = await fetchWithTimeout(url);
+  if (!res.ok) {
+    throw new Error(`Fact Check Tools returned HTTP ${res.status}.`);
+  }
 
   const parsed = FactCheckResponseSchema.safeParse(await res.json());
-  if (!parsed.success) return [];
+  if (!parsed.success) {
+    throw new Error('Fact Check Tools returned an invalid response.');
+  }
 
   const items: RawEvidence[] = [];
   parsed.data.claims.forEach((claimObj, idx) => {

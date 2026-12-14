@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fetchWithTimeout } from '../fetchWithTimeout';
 import type { EvidenceSourceType } from '../types';
 
 export interface RawEvidence {
@@ -57,21 +58,30 @@ export async function searchWikipedia(
     query,
   )}&format=json&origin=*&srlimit=4`;
 
-  const searchRes = await fetch(searchUrl);
-  if (!searchRes.ok) return [];
+  const searchRes = await fetchWithTimeout(searchUrl);
+  if (!searchRes.ok) {
+    throw new Error(`Wikipedia returned HTTP ${searchRes.status}.`);
+  }
 
   const searchParsed = WikiSearchSchema.safeParse(await searchRes.json());
-  const hits = searchParsed.success ? searchParsed.data.query?.search ?? [] : [];
+  if (!searchParsed.success) {
+    throw new Error('Wikipedia returned an invalid search response.');
+  }
+  const hits = searchParsed.data.query?.search ?? [];
   if (hits.length === 0) return [];
 
   const pageIds = hits.map((h) => h.pageid).join('|');
   const extractUrl = `https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exsentences=4&pageids=${pageIds}&format=json&origin=*`;
 
-  const extractRes = await fetch(extractUrl);
-  const extractParsed = extractRes.ok
-    ? WikiExtractSchema.safeParse(await extractRes.json())
-    : null;
-  const pages = extractParsed?.success ? extractParsed.data.query?.pages ?? {} : {};
+  const extractRes = await fetchWithTimeout(extractUrl);
+  if (!extractRes.ok) {
+    throw new Error(`Wikipedia returned HTTP ${extractRes.status}.`);
+  }
+  const extractParsed = WikiExtractSchema.safeParse(await extractRes.json());
+  if (!extractParsed.success) {
+    throw new Error('Wikipedia returned an invalid article response.');
+  }
+  const pages = extractParsed.data.query?.pages ?? {};
 
   return hits.map((hit) => {
     const page = pages[String(hit.pageid)];

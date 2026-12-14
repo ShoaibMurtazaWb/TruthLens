@@ -127,7 +127,7 @@ function fallbackJudge(claim: string, raw: RawEvidence[]): JudgeResult {
       evidence,
       usedLlm: false,
       explanation:
-        'No matching records were found in Wikipedia, Google Fact Check Tools, or GDELT for this claim.',
+        'No evidence was returned from the source requests. This does not establish whether the claim is true or false.',
     };
   }
 
@@ -187,15 +187,14 @@ export async function judgeEvidence(
   }
 
   if (raw.length === 0) {
-    if (precheck) {
-      return {
-        claimType: precheck.claimType,
-        evidence: [],
-        explanation: precheck.reasoning,
-        usedLlm: true,
-      };
-    }
-    return fallbackJudge(claim, raw);
+    const result = fallbackJudge(claim, raw);
+    return {
+      ...result,
+      claimType: precheck?.claimType ?? result.claimType,
+      usedLlm: Boolean(precheck),
+      explanation:
+        'No evidence was returned for this claim, so its truth cannot be determined from the available sources.',
+    };
   }
 
   const formattedSources = raw

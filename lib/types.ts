@@ -18,6 +18,13 @@ export type EvidenceSourceType = z.infer<typeof EvidenceSourceTypeSchema>;
 export const EvidenceStanceSchema = z.enum(['supports', 'refutes', 'nei']);
 export type EvidenceStance = z.infer<typeof EvidenceStanceSchema>;
 
+export const EvidenceSourceStatusSchema = z.object({
+  source: EvidenceSourceTypeSchema,
+  status: z.enum(['available', 'partial', 'unavailable', 'not_configured']),
+  message: z.string().optional(),
+});
+export type EvidenceSourceStatus = z.infer<typeof EvidenceSourceStatusSchema>;
+
 export const EvidenceItemSchema = z.object({
   id: z.string(),
   source: EvidenceSourceTypeSchema,
@@ -40,9 +47,10 @@ export const ClaimVerdictSchema = z.object({
   claim: z.string(),
   verdict: VerdictTypeSchema,
   claimType: ClaimTypeSchema.optional(),
-  confidence: z.number().min(0).max(1),
+  confidence: z.number().min(0).max(1).optional(),
   explanation: z.string(),
   evidence: z.array(EvidenceItemSchema),
+  sourceStatuses: z.array(EvidenceSourceStatusSchema).optional(),
   usedLlm: z.boolean(),
   checkedAt: z.number(),
   cached: z.boolean().optional(),

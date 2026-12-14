@@ -37,8 +37,10 @@ export async function extractAtomicClaims(
   title: string,
   textContent: string,
   settings: ProviderSettings,
+  allowLlm = false,
 ): Promise<{ claims: ExtractedClaim[]; usedLlm: boolean }> {
-  const hasLlm = Boolean(settings.apiKey.trim() && settings.baseUrl.trim());
+  const hasLlm =
+    allowLlm && Boolean(settings.apiKey.trim() && settings.baseUrl.trim());
 
   if (hasLlm) {
     try {

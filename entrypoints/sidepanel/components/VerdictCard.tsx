@@ -12,10 +12,10 @@ import type {
   ClaimVerdict,
   EvidenceItem,
   EvidenceSourceType,
+  EvidenceSourceStatus,
   EvidenceStance,
   VerdictType,
 } from '../../../lib/types';
-import { ConfidenceRing } from './ConfidenceRing';
 
 interface VerdictCardProps {
   verdict: ClaimVerdict;
@@ -34,14 +34,14 @@ const VERDICT_META: Record<
 > = {
   supported: {
     label: 'Supported',
-    subtitle: 'Evidence confirms this claim',
+    subtitle: 'Retrieved sources support this claim',
     color: 'var(--tl-supported)',
     bg: 'var(--tl-supported-bg)',
     Icon: CheckCircle2,
   },
   refuted: {
     label: 'Likely False',
-    subtitle: 'Evidence contradicts this claim',
+    subtitle: 'Retrieved sources contradict this claim',
     color: 'var(--tl-refuted)',
     bg: 'var(--tl-refuted-bg)',
     Icon: XCircle,
@@ -74,39 +74,23 @@ const STANCE_LABEL: Record<EvidenceStance, { text: string; color: string }> = {
   nei: { text: 'Context', color: 'var(--tl-text-muted)' },
 };
 
-function TruthMeter({ score, color }: { score: number; color: string }) {
-  const pct = Math.max(2, Math.min(98, Math.round(score * 100)));
+const SOURCE_STATUS_LABEL: Record<EvidenceSourceStatus['status'], string> = {
+  available: 'Searched',
+  partial: 'Partially searched',
+  unavailable: 'Unavailable',
+  not_configured: 'Not configured',
+};
+
+function EvidenceCounts({ verdict }: { verdict: ClaimVerdict }) {
+  const supporting = verdict.evidence.filter((item) => item.stance === 'supports').length;
+  const refuting = verdict.evidence.filter((item) => item.stance === 'refutes').length;
+
   return (
-    <div className="mt-3">
-      <div
-        className="relative h-1.5 w-full rounded-full"
-        style={{ backgroundColor: 'var(--tl-surface-muted)' }}
-      >
-        <div
-          className="absolute inset-0 rounded-full opacity-55"
-          style={{
-            background:
-              'linear-gradient(90deg, var(--tl-refuted) 0%, var(--tl-mixed) 50%, var(--tl-supported) 100%)',
-          }}
-        />
-        <div
-          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-3 w-3 rounded-full border-2 shadow-xs transition-all duration-500 ease-out"
-          style={{
-            left: `${pct}%`,
-            backgroundColor: color,
-            borderColor: 'var(--tl-surface)',
-          }}
-        />
-      </div>
-      <div
-        className="mt-1 flex justify-between text-[10px]"
-        style={{ color: 'var(--tl-text-muted)' }}
-      >
-        <span>False</span>
-        <span>Unverified</span>
-        <span>True</span>
-      </div>
-    </div>
+    <p className="mt-1 text-[10px]" style={{ color: 'var(--tl-text-muted)' }}>
+      {supporting + refuting === 0
+        ? 'No direct supporting or refuting evidence'
+        : `${supporting} supporting · ${refuting} refuting evidence item${supporting + refuting === 1 ? '' : 's'}`}
+    </p>
   );
 }
 
@@ -197,13 +181,8 @@ export function VerdictCard({ verdict, onRetry }: VerdictCardProps) {
             </div>
           </div>
 
-          <ConfidenceRing
-            confidence={verdict.confidence}
-            verdict={verdict.verdict}
-          />
         </div>
-
-        <TruthMeter score={verdict.confidence} color={meta.color} />
+        <EvidenceCounts verdict={verdict} />
       </div>
 
       {/* Body */}
@@ -241,6 +220,26 @@ export function VerdictCard({ verdict, onRetry }: VerdictCardProps) {
         )}
 
         <div>
+          {verdict.sourceStatuses && verdict.sourceStatuses.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-1.5" aria-label="Evidence source status">
+              {verdict.sourceStatuses.map((source) => (
+                <span
+                  key={source.source}
+                  className="rounded px-1.5 py-0.5 text-[10px]"
+                  title={source.message}
+                  style={{
+                    backgroundColor: 'var(--tl-surface-muted)',
+                    color:
+                      source.status === 'unavailable'
+                        ? 'var(--tl-refuted)'
+                        : 'var(--tl-text-muted)',
+                  }}
+                >
+                  {SOURCE_LABEL[source.source]}: {SOURCE_STATUS_LABEL[source.status]}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="mb-2 flex items-center justify-between">
             <span
               className="text-[11px] font-medium uppercase tracking-wider"
@@ -270,8 +269,12 @@ export function VerdictCard({ verdict, onRetry }: VerdictCardProps) {
                 color: 'var(--tl-text-muted)',
               }}
             >
-              No matching records returned from Wikipedia, Fact Check Tools, or
-              GDELT.
+              {verdict.sourceStatuses?.some(
+                (source) =>
+                  source.status === 'unavailable' || source.status === 'partial',
+              )
+                ? 'Some evidence sources could not be searched. Results may be incomplete.'
+                : 'No matching records were found in the sources that were searched.'}
             </p>
           ) : (
             <div className="flex flex-col gap-2">

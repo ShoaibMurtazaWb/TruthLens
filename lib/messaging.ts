@@ -19,6 +19,7 @@ export type RuntimeRequest =
       type: 'EXTRACT_CLAIMS_FROM_TEXT';
       title: string;
       textContent: string;
+      allowLlm?: boolean;
     }
   | {
       type: 'OPEN_SIDE_PANEL_WITH_ACTION';

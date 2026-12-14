@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fetchWithTimeout } from '../fetchWithTimeout';
 import type { RawEvidence } from './wikipedia';
 
 const GdeltResponseSchema = z.object({
@@ -26,26 +27,34 @@ export async function searchGdeltNews(query: string): Promise<RawEvidence[]> {
     clean,
   )}&mode=ArtList&maxrecords=5&format=json&sort=HybridRel`;
 
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return [];
-
-    const text = await res.text();
-    if (!text.trim().startsWith('{')) return [];
-
-    const parsed = GdeltResponseSchema.safeParse(JSON.parse(text));
-    if (!parsed.success) return [];
-
-    return parsed.data.articles.slice(0, 5).map((art, idx) => ({
-      id: `gdelt-${idx}-${art.url.slice(-12)}`,
-      source: 'gdelt',
-      title: art.title,
-      url: art.url,
-      publisher: art.domain || 'News outlet',
-      publishedAt: art.seendate,
-      snippet: `News mention from ${art.domain || 'GDELT index'}: "${art.title}"`,
-    }));
-  } catch {
-    return [];
+  const res = await fetchWithTimeout(url);
+  if (!res.ok) {
+    throw new Error(`GDELT returned HTTP ${res.status}.`);
   }
+
+  const text = await res.text();
+  if (!text.trim().startsWith('{')) {
+    throw new Error('GDELT returned an invalid response.');
+  }
+
+  let responseBody: unknown;
+  try {
+    responseBody = JSON.parse(text);
+  } catch {
+    throw new Error('GDELT returned an invalid response.');
+  }
+  const parsed = GdeltResponseSchema.safeParse(responseBody);
+  if (!parsed.success) {
+    throw new Error('GDELT returned an invalid response.');
+  }
+
+  return parsed.data.articles.slice(0, 5).map((art, idx) => ({
+    id: `gdelt-${idx}-${art.url.slice(-12)}`,
+    source: 'gdelt',
+    title: art.title,
+    url: art.url,
+    publisher: art.domain || 'News outlet',
+    publishedAt: art.seendate,
+    snippet: `News mention from ${art.domain || 'GDELT index'}: "${art.title}"`,
+  }));
 }

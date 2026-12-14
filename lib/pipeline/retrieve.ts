@@ -1,7 +1,15 @@
 import { searchFactChecks } from '../sources/factcheck';
 import { searchGdeltNews } from '../sources/gdelt';
 import { searchWikipedia, type RawEvidence } from '../sources/wikipedia';
-import type { ProviderSettings } from '../types';
+import type {
+  EvidenceSourceStatus,
+  ProviderSettings,
+} from '../types';
+
+export interface EvidenceRetrieval {
+  evidence: RawEvidence[];
+  sourceStatuses: EvidenceSourceStatus[];
+}
 
 const STOP_WORDS = new Set([
   'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
@@ -30,16 +38,20 @@ export async function retrieveEvidence(
   claim: string,
   settings: ProviderSettings,
   aiQueries?: string[],
-): Promise<RawEvidence[]> {
+): Promise<EvidenceRetrieval> {
   const query = toSearchQuery(claim);
   const subject = extractSubjectQuery(claim);
   const primaryWikiQuery = aiQueries?.[0]?.trim() || subject || query;
+  const hasSecondaryWikiQuery =
+    primaryWikiQuery.toLowerCase() !== query.toLowerCase();
 
   const [factChecks, wikiPrimary, wikiSecondary, gdelt] =
     await Promise.allSettled([
-      searchFactChecks(claim, settings.factCheckApiKey, settings.language),
+      settings.factCheckApiKey.trim()
+        ? searchFactChecks(claim, settings.factCheckApiKey, settings.language)
+        : Promise.resolve([]),
       searchWikipedia(primaryWikiQuery, settings.language),
-      primaryWikiQuery.toLowerCase() !== query.toLowerCase()
+      hasSecondaryWikiQuery
         ? searchWikipedia(query, settings.language)
         : Promise.resolve([]),
       searchGdeltNews(aiQueries?.[1]?.trim() || primaryWikiQuery || query),
@@ -51,11 +63,64 @@ export async function retrieveEvidence(
   if (wikiSecondary.status === 'fulfilled') combined.push(...wikiSecondary.value);
   if (gdelt.status === 'fulfilled') combined.push(...gdelt.value);
 
+  const wikiResults = [
+    wikiPrimary,
+    ...(hasSecondaryWikiQuery ? [wikiSecondary] : []),
+  ];
+  const wikiSuccesses = wikiResults.filter(
+    (result) => result.status === 'fulfilled',
+  ).length;
+  const wikiFailures = wikiResults.filter((result) => result.status === 'rejected');
+  const sourceStatuses: EvidenceSourceStatus[] = [
+    settings.factCheckApiKey.trim()
+      ? statusFor('factcheck', factChecks)
+      : {
+          source: 'factcheck',
+          status: 'not_configured',
+          message: 'Add a Google Fact Check API key to search this source.',
+        },
+    {
+      source: 'wikipedia',
+      status:
+        wikiSuccesses === 0
+          ? 'unavailable'
+          : wikiFailures.length > 0
+            ? 'partial'
+            : 'available',
+      message:
+        wikiFailures.length > 0
+          ? errorMessage(wikiFailures[0]?.reason)
+          : undefined,
+    },
+    statusFor('gdelt', gdelt),
+  ];
+
   // Deduplicate by URL
   const seen = new Set<string>();
-  return combined.filter((item) => {
-    if (seen.has(item.url)) return false;
-    seen.add(item.url);
-    return true;
-  });
+  return {
+    evidence: combined.filter((item) => {
+      if (seen.has(item.url)) return false;
+      seen.add(item.url);
+      return true;
+    }),
+    sourceStatuses,
+  };
+}
+
+function statusFor(
+  source: EvidenceSourceStatus['source'],
+  result: PromiseSettledResult<RawEvidence[]>,
+): EvidenceSourceStatus {
+  return result.status === 'fulfilled'
+    ? { source, status: 'available' }
+    : {
+        source,
+        status: 'unavailable',
+        message: errorMessage(result.reason),
+      };
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return 'The source request failed.';
 }
